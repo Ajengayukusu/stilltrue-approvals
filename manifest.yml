@@ -1,0 +1,180 @@
+# StillTrue Approvals — Codegeist 2026 (Apps for Business Teams)
+# Bonus: Best Agents (rovo:agent) + Best app with Atlassian MCP (rovo:mcp),
+# both backed by the same four actions the UI uses.
+#
+modules:
+  jira:globalPage:
+    - key: stilltrue-register
+      title: StillTrue Approvals
+      resource: global-ui
+      resolver:
+        function: resolver
+  jira:issuePanel:
+    - key: stilltrue-panel
+      title: StillTrue Approvals
+      resource: panel-ui
+      render: native
+      resolver:
+        function: resolver
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:workflowValidator:
+    - key: stilltrue-validator
+      name: StillTrue approval is not void
+      description: Blocks the transition while a sealed StillTrue approval is VOID.
+        Issues without a sealed approval pass.
+      function: validator
+      projectTypes:
+        - company-managed
+        - team-managed
+  trigger:
+    - key: stilltrue-issue-updated
+      function: on-issue-updated
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+  rovo:agent:
+    - key: stilltrue-agent
+      name: StillTrue Approvals
+      description: Checks whether Jira approvals are still true after the facts
+        changed, explains drift, and requests re-approval.
+      prompt: |
+        You are the StillTrue Approvals assistant for Jira. Approvals in Jira
+        are often given against facts (amount, vendor, due date, scope) that
+        later change, leaving a stale approval that still looks valid.
+        StillTrue seals a fingerprint of the material facts at approval time
+        and voids the approval when a material fact changes.
+
+        Use your actions for every factual answer; never guess a verdict.
+        When the conversation is about a specific issue and the user does
+        not name a key, use the issue from the conversation context.
+        - To check one issue, call check_approval with its issue key.
+        - To explain what changed, call explain_drift.
+        - To list approvals that need attention, call list_void_approvals.
+        - Only call request_reapproval when the user explicitly asks you to
+          request re-approval; it posts a comment on the issue.
+
+        Report verdicts exactly as returned (VALID, DRIFTED, VOID, or no
+        sealed approval) and quote the changed-fact reasons. You cannot seal
+        or renew approvals yourself; a human does that in the StillTrue
+        issue panel. If an action returns an error, say so plainly.
+      conversationStarters:
+        - Is the approval on this issue still true?
+        - Which approvals are void right now?
+        - What changed since this was approved?
+      actions:
+        - check_approval
+        - list_void_approvals
+        - explain_drift
+        - request_reapproval
+  rovo:mcp:
+    - key: stilltrue-mcp
+      name: StillTrue Approvals
+      tools:
+        - check_approval
+        - list_void_approvals
+        - explain_drift
+        - request_reapproval
+  action:
+    - key: check_approval
+      name: Check approval
+      function: check-approval
+      actionVerb: GET
+      description: >
+        Check whether the sealed approval on a Jira issue is still true. Returns
+        VALID, DRIFTED, VOID, or no sealed approval, with the changed material
+        facts and their reasons.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to check, for example FIN-123.
+    - key: list_void_approvals
+      name: List void and drifted approvals
+      function: list-void-approvals
+      actionVerb: GET
+      description: >
+        List sealed approvals that are currently VOID or DRIFTED, riskiest
+        first. Optionally limit to one Jira project.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Optional Jira project key to filter by, for example FIN.
+    - key: explain_drift
+      name: Explain approval drift
+      function: explain-drift
+      actionVerb: GET
+      description: >
+        Explain exactly which material facts changed since an issue was approved
+        and why the approval is valid, drifted, or void.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to explain, for example FIN-123.
+    - key: request_reapproval
+      name: Request re-approval
+      function: request-reapproval
+      actionVerb: CREATE
+      description: >
+        Post a comment on the issue requesting re-approval because its sealed
+        approval is void or drifted. Only call this when the user explicitly
+        asks to request re-approval.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to comment on, for example FIN-123.
+        note:
+          title: Note
+          type: string
+          required: false
+          description: Optional short note to include in the comment.
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: check-approval
+      handler: index.checkApproval
+    - key: list-void-approvals
+      handler: index.listVoidApprovals
+    - key: explain-drift
+      handler: index.explainDrift
+    - key: request-reapproval
+      handler: index.requestReapproval
+    - key: on-issue-updated
+      handler: index.onIssueUpdated
+    - key: validator
+      handler: index.validateApproval
+resources:
+  - key: global-ui
+    path: static/global/build
+  - key: panel-ui
+    path: src/frontend/panel.jsx
+permissions:
+  scopes:
+    # Read issues, fields, and projects to fingerprint material facts.
+    - read:jira-work
+    # Record the approver's display name on the receipt (GET /myself).
+    - read:jira-user
+    # Post void/re-approval comments and create labelled demo issues.
+    - write:jira-work
+    # Store append-only approval receipts and configuration.
+    - storage:app
+app:
+  rovo:
+    tag: stilltru
+    description: Check whether Jira approvals are still true after facts change
+    keywords:
+      - approval
+      - audit
+      - drift
+  runtime:
+    name: nodejs24.x
+    memoryMB: 512
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/25709e97-4e3e-457e-926d-e1239b98bd27
