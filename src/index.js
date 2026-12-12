@@ -4,3 +4,4 @@ export { handler } from './resolvers/index.js';
 export { checkApproval, listVoidApprovals, explainDrift, requestReapproval } from './actions.js';
 export { onIssueUpdated } from './trigger.js';
 export { validateApproval } from './validator.js';
+export { dailyScan } from './scheduled.js';

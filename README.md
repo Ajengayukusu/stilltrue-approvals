@@ -39,9 +39,21 @@ same four actions the UI uses.
    risk × age, and can block workflow completion via the optional
    StillTrue workflow validator.
 4. **Re-approve.** Sealing again creates a new receipt. Receipts are
-   append-only; the original is marked superseded, never edited or
-   deleted, so the audit trail always shows what was approved and what
-   changed since.
+   append-only and keyed by issue ID, so the audit trail follows an
+   issue that moves between projects; the original is marked
+   superseded, never edited or deleted. Segregation of duties: the
+   person who changed a material fact (identified from the issue
+   changelog) cannot re-approve their own change while another
+   approver is on record — a different approver must re-seal. A solo
+   approver with no other approver recorded can still re-seal, so
+   single-person teams keep working.
+
+Materiality thresholds (amount percent, amount absolute, due-date
+days) are configurable per installation by a Jira administrator in
+the register's settings section; the defaults above apply until
+changed. A daily scheduled scan re-checks every sealed approval and
+comments once per void state, catching anything the update trigger
+missed.
 
 No LLM decides verdicts. The Rovo agent and MCP tools call the same
 deterministic engine as the UI; sealing an approval is a human action in
@@ -57,7 +69,10 @@ the panel and is deliberately not exposed to the agent.
 - **Rovo agent**: check an approval, list void approvals, explain drift,
   request re-approval on explicit request.
 - **MCP tools**: the same four actions for Rovo Studio / MCP clients.
-- **Trigger**: comments once when an edit voids an approval.
+- **Trigger**: comments once when an edit voids an approval, and
+  records the material editor for segregation of duties.
+- **Daily scan** (scheduled trigger): re-checks every sealed approval
+  and comments once per void state.
 - **Workflow validator** (optional): blocks completion transitions while
   an approval is void; issues without a sealed approval pass.
 
@@ -115,7 +130,7 @@ Atlassian eligible; version numbers are per environment). Live flow
 verified on the demo site: seed creates three labelled issues,
 sealing shows “Still true”, editing the amount in the summary voids
 the approval with an automatic comment and a VOID register entry, and
-the Rovo agent lists the void approval correctly. Unit tests: 28/28
+the Rovo agent lists the void approval correctly. Unit tests: 39/39
 pass; `forge lint` reports no issues. Scopes are frozen at
 `read:jira-work`, `read:jira-user`, `write:jira-work`, `storage:app`
 with no external egress. Distribution sharing is enabled for Jira and
@@ -124,10 +139,11 @@ opening it reaches the install confirmation with exactly the four
 permissions above. Not yet done: MCP activation check with an
 external client, and a clean-site production install test.
 
-Known limits, stated plainly: sealing is a human action and the same
-person who edited the facts can re-approve them — the receipt records
-who did, and the register plus validator are the control, not
-segregation of duties. Amount/vendor facts need custom fields named
+Known limits, stated plainly: segregation of duties relies on the
+issue changelog identifying the last material editor; when no editor
+can be identified, re-approval is allowed and the receipt trail
+records who sealed. A solo approver can re-approve their own change
+by design. Amount/vendor facts need custom fields named
 like Amount/Vendor; without them, numbers inside the approved summary
 and description are guarded instead. The void-notification trigger
 runs as the app, so on issues the app cannot see the comment is

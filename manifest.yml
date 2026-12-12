@@ -33,6 +33,10 @@ modules:
         - avi:jira:updated:issue
       filter:
         ignoreSelf: true
+  scheduledTrigger:
+    - key: stilltrue-daily-scan
+      function: daily-scan
+      interval: day
   rovo:agent:
     - key: stilltrue-agent
       name: StillTrue Approvals
@@ -150,6 +154,8 @@ modules:
       handler: index.onIssueUpdated
     - key: validator
       handler: index.validateApproval
+    - key: daily-scan
+      handler: index.dailyScan
 resources:
   - key: global-ui
     path: static/global/build

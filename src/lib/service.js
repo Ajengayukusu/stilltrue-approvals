@@ -1,5 +1,6 @@
 import {
   activeReceipt,
+  DEFAULT_THRESHOLDS,
   numbersIn,
   appendEvent,
   appendReceipt,
@@ -16,8 +17,15 @@ import {
 // implementation, four surfaces. Dependencies are injected so the whole
 // service is unit-testable with fakes; Forge adapters live in forge.js.
 //
-// jira:  { getIssue(key), listFields(), addComment(key, text), createIssue(fields), listProjects() }
-// store: { getLedger(issueKey), setLedger(issueKey, ledger), listIssueKeys(), getConfig(), setConfig(cfg) }
+// jira:  { getIssue(key), listFields(), addComment(key, text), createIssue(fields), listProjects(),
+//          getLastEditor?(key, sinceIso), canEditIssue?(key), canAdminister?(), getMyself?() }
+// store: { getLedger(storageKey), setLedger(storageKey, ledger), deleteLedger?(storageKey),
+//          listIssueKeys() -> storage keys, getConfig(), setConfig(cfg) }
+//
+// Ledgers are keyed by issue ID (`id:<issueId>`) so the audit trail
+// follows an issue that moves between projects. Ledgers written by
+// older versions under the bare issue key are read as a fallback and
+// migrated to the ID key on first touch.
 
 const AMOUNT_FIELD = /amount|total|cost|price|budget|value/i;
 const VENDOR_FIELD = /vendor|supplier|payee|beneficiary/i;
@@ -46,6 +54,45 @@ export function amountAtRisk(receipt, facts) {
   return numbers.length ? Math.max(...numbers) : null;
 }
 
+// Admin-configurable materiality thresholds. Defaults are exactly the
+// values the engine shipped with; an installation that never opens
+// settings behaves identically to before.
+export function normaliseThresholds(input) {
+  const t = { ...DEFAULT_THRESHOLDS };
+  if (!input || typeof input !== 'object') return t;
+  const num = (value, min, max) => {
+    const n = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  };
+  const percent = num(input.amountPercent, 0.1, 100);
+  if (percent !== null) t.amountPercent = percent;
+  const absolute = num(input.amountAbsolute, 0, 1000000000);
+  if (absolute !== null) t.amountAbsolute = absolute;
+  const days = num(input.dueDateDays, 0, 365);
+  if (days !== null) t.dueDateDays = Math.round(days);
+  return t;
+}
+
+export function validateThresholds(input) {
+  if (!input || typeof input !== 'object') throw new Error('Settings must be an object.');
+  const check = (name, value, min, max, label) => {
+    const n = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(n) || n < min || n > max) {
+      throw new Error(`${label} must be a number between ${min} and ${max}.`);
+    }
+    return name === 'dueDateDays' ? Math.round(n) : n;
+  };
+  return {
+    amountPercent: check('amountPercent', input.amountPercent, 0.1, 100, 'Amount percent threshold'),
+    amountAbsolute: check('amountAbsolute', input.amountAbsolute, 0, 1000000000, 'Amount absolute threshold'),
+    dueDateDays: check('dueDateDays', input.dueDateDays, 0, 365, 'Due date threshold (days)'),
+  };
+}
+
+export function storageKeyFor(issueId, issueKey) {
+  return issueId ? `id:${issueId}` : issueKey;
+}
+
 export function createService({ jira, store, now = () => new Date().toISOString() }) {
   async function fieldMap() {
     const config = (await store.getConfig()) || {};
@@ -65,13 +112,111 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     }
   }
 
+
+  async function settings() {
+    const config = (await store.getConfig()) || {};
+    return normaliseThresholds(config.thresholds);
+  }
+
+  async function getSettings() {
+    return { thresholds: await settings(), defaults: { ...DEFAULT_THRESHOLDS } };
+  }
+
+  // Changing materiality is an admin act: when the adapter can check
+  // the ADMINISTER permission it must pass. Adapters without the check
+  // (unit-test fakes) are allowed so the service stays testable; the
+  // Forge adapter always implements it.
+  async function updateSettings(input, accountId) {
+    const thresholds = validateThresholds(input);
+    if (typeof jira.canAdminister === 'function' && !(await jira.canAdminister())) {
+      throw new Error('Only a Jira administrator can change StillTrue materiality settings.');
+    }
+    const config = (await store.getConfig()) || {};
+    await store.setConfig({
+      ...config,
+      thresholds,
+      thresholdsUpdatedBy: accountId || null,
+      thresholdsUpdatedAt: now(),
+    });
+    return getSettings();
+  }
+
+  // Load a ledger by issue ID, falling back to the legacy issue-key
+  // entry and migrating it forward (the audit trail then follows the
+  // issue across project moves). Returns { ledger, storageKey }.
+  async function loadLedger(issueKey, issueId) {
+    const idKey = storageKeyFor(issueId, issueKey);
+    if (issueId) {
+      const byId = await store.getLedger(idKey);
+      if (byId) {
+        if (byId.issueKey !== issueKey) {
+          const moved = { ...byId, issueKey, issueId };
+          await store.setLedger(idKey, moved);
+          return { ledger: moved, storageKey: idKey };
+        }
+        return { ledger: byId, storageKey: idKey };
+      }
+      const legacy = issueKey ? await store.getLedger(issueKey) : null;
+      if (legacy) {
+        const migrated = { ...legacy, issueKey, issueId };
+        await store.setLedger(idKey, migrated);
+        if (typeof store.deleteLedger === 'function') {
+          try { await store.deleteLedger(issueKey); } catch { /* migrated copy is authoritative */ }
+        }
+        return { ledger: migrated, storageKey: idKey };
+      }
+      return { ledger: null, storageKey: idKey };
+    }
+    const ledger = issueKey ? await store.getLedger(issueKey) : null;
+    return { ledger, storageKey: issueKey };
+  }
+
+  async function saveLedger(storageKey, ledger) {
+    await store.setLedger(storageKey, ledger);
+  }
+
+  // Who last changed a material fact after the active receipt was
+  // sealed? Primary source is the Jira changelog (read:jira-work).
+  // Fallback is the editor recorded by our own issue-updated trigger.
+  // If neither is available the answer is honestly null and
+  // segregation does not block on a guess.
+  async function lastMaterialEditor(issueKey, ledger, receipt) {
+    if (typeof jira.getLastEditor === 'function') {
+      try {
+        const editor = await jira.getLastEditor(issueKey, receipt.approvedAt);
+        if (editor && editor.accountId) return editor;
+      } catch { /* fall through to the recorded editor */ }
+    }
+    const recorded = ledger && ledger.lastEditor;
+    if (recorded && recorded.accountId && recorded.at > receipt.approvedAt) return recorded;
+    return null;
+  }
+
+  function segregationFor(ledger, receipt, verdict, editor, viewerAccountId) {
+    if (!receipt || verdict !== 'VOID') return null;
+    const approvers = [...new Set((ledger.receipts || []).map((r) => r.approvedBy))];
+    const otherApproverExists = approvers.some((id) => id !== (editor && editor.accountId));
+    const blocked = Boolean(
+      editor && viewerAccountId && editor.accountId === viewerAccountId && otherApproverExists,
+    );
+    return {
+      lastEditor: editor ? editor.accountId : null,
+      lastEditorName: editor ? editor.displayName || null : null,
+      otherApproverExists,
+      blocked,
+      reason: blocked
+        ? 'Segregation of duties: you changed the material facts, so a different approver must re-approve. Ask a previous approver to re-seal from this panel.'
+        : null,
+    };
+  }
+
   async function currentFacts(issueKey) {
     const [issue, map] = await Promise.all([jira.getIssue(issueKey), fieldMap()]);
     return { issue, facts: factsFromIssue(issue, map) };
   }
 
-  function present(issueKey, ledger, facts, issue) {
-    const { verdict, receipt, changes, summary } = verdictFor(ledger, facts);
+  function present(issueKey, ledger, facts, issue, thresholds, segregation = null) {
+    const { verdict, receipt, changes, summary } = verdictFor(ledger, facts, thresholds);
     return {
       issueKey,
       issueId: issue ? issue.id : receipt && receipt.issueId,
@@ -82,6 +227,7 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       changes,
       currentFacts: facts,
       amountAtRisk: amountAtRisk(receipt, facts),
+      segregation,
       receipt: receipt
         ? {
             id: receipt.id,
@@ -106,9 +252,15 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     };
   }
 
-  async function checkApproval(issueKey) {
-    const [{ issue, facts }, ledger] = await Promise.all([currentFacts(issueKey), store.getLedger(issueKey)]);
-    return present(issueKey, ledger, facts, issue);
+  async function checkApproval(issueKey, viewerAccountId = null) {
+    const [{ issue, facts }, thresholds] = await Promise.all([currentFacts(issueKey), settings()]);
+    const { ledger } = await loadLedger(issueKey, issue && issue.id);
+    const { verdict, receipt } = verdictFor(ledger, facts, thresholds);
+    const editor = receipt && verdict === 'VOID'
+      ? await lastMaterialEditor(issueKey, ledger, receipt)
+      : null;
+    return present(issueKey, ledger, facts, issue, thresholds,
+      segregationFor(ledger, receipt, verdict, editor, viewerAccountId));
   }
 
   // Seal (or re-seal) the approval. Human action from the issue panel;
@@ -117,7 +269,19 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     if (typeof jira.canEditIssue === 'function' && !(await jira.canEditIssue(issueKey))) {
       throw new Error(`You need edit permission on ${issueKey} to seal its approval.`);
     }
-    const [{ issue, facts }, ledger] = await Promise.all([currentFacts(issueKey), store.getLedger(issueKey)]);
+    const [{ issue, facts }, thresholds] = await Promise.all([currentFacts(issueKey), settings()]);
+    const { ledger, storageKey } = await loadLedger(issueKey, issue && issue.id);
+    // Segregation of duties: the person who changed a material fact
+    // cannot re-approve their own change while another approver is on
+    // record. A solo approver (no other approver ever recorded) can
+    // still re-seal, so single-person teams and the judge demo loop
+    // keep working; the receipt trail shows exactly who did what.
+    const before = verdictFor(ledger, facts, thresholds);
+    if (before.receipt && before.verdict === 'VOID') {
+      const editor = await lastMaterialEditor(issueKey, ledger, before.receipt);
+      const seg = segregationFor(ledger, before.receipt, before.verdict, editor, accountId);
+      if (seg && seg.blocked) throw new Error(seg.reason);
+    }
     let approvedByName = null;
     try {
       const me = typeof jira.getMyself === 'function' ? await jira.getMyself() : null;
@@ -142,16 +306,28 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       receiptId: receipt.id,
       at: now(),
     });
-    await store.setLedger(issueKey, next);
-    return present(issueKey, next, facts, issue);
+    await saveLedger(storageKey, next);
+    return present(issueKey, next, facts, issue, thresholds);
   }
 
   async function getRegister(projectKey) {
-    const keys = (await store.listIssueKeys()).filter(
-      (issueKey) => !projectKey || issueKey.startsWith(`${projectKey}-`),
-    );
+    const storageKeys = await store.listIssueKeys();
+    // Resolve storage keys to current issue keys via their ledgers and
+    // de-duplicate by issue ID (a migrated ledger and its legacy copy
+    // must never appear twice).
+    const seen = new Set();
+    const issueKeys = [];
+    for (const storageKey of storageKeys) {
+      let ledger = null;
+      try { ledger = await store.getLedger(storageKey); } catch { ledger = null; }
+      const key = (ledger && ledger.issueKey) || (storageKey.startsWith('id:') ? null : storageKey);
+      const identity = (ledger && ledger.issueId) || key;
+      if (!key || seen.has(identity)) continue;
+      seen.add(identity);
+      issueKeys.push(key);
+    }
     const checked = await Promise.all(
-      keys.map(async (issueKey) => {
+      issueKeys.map(async (issueKey) => {
         try {
           return await checkApproval(issueKey);
         } catch {
@@ -161,7 +337,10 @@ export function createService({ jira, store, now = () => new Date().toISOString(
         }
       }),
     );
-    const sealed = checked.filter((entry) => entry && entry.verdict !== 'NONE');
+    const sealed = checked.filter(
+      (entry) => entry && entry.verdict !== 'NONE' &&
+        (!projectKey || entry.issueKey.startsWith(`${projectKey}-`)),
+    );
     const entries = sealed
       .filter((entry) => entry.verdict === 'VOID' || entry.verdict === 'DRIFTED')
       .map((entry) => ({
@@ -177,6 +356,7 @@ export function createService({ jira, store, now = () => new Date().toISOString(
         void: sealed.filter((entry) => entry.verdict === 'VOID').length,
         drifted: sealed.filter((entry) => entry.verdict === 'DRIFTED').length,
       },
+      settings: await getSettings(),
     };
   }
 
@@ -215,9 +395,9 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       'Please review the changed facts and re-approve from the StillTrue panel, or revert the change.',
     ].filter(Boolean);
     await jira.addComment(issueKey, lines.join('\n\n'));
-    const ledger = await store.getLedger(issueKey);
-    await store.setLedger(
-      issueKey,
+    const { ledger, storageKey } = await loadLedger(issueKey, checked.issueId);
+    await saveLedger(
+      storageKey,
       appendEvent(ledger, { type: 'reapproval-requested', by: accountId, verdict: checked.verdict, at: now() }),
     );
     return { issueKey, verdict: checked.verdict, commented: true, explanation: checked.explanation };
@@ -225,10 +405,10 @@ export function createService({ jira, store, now = () => new Date().toISOString(
 
   // Trigger path: when an edit voids an approval, comment once per void
   // state (keyed by current fingerprint) so repeated edits do not spam.
-  async function notifyIfVoid(issueKey) {
-    const ledger = await store.getLedger(issueKey);
-    if (!activeReceipt(ledger)) return { notified: false, reason: 'no-receipt' };
+  async function notifyIfVoid(issueKey, issueId = null) {
     const checked = await checkApproval(issueKey);
+    const { ledger, storageKey } = await loadLedger(issueKey, issueId || checked.issueId);
+    if (!activeReceipt(ledger)) return { notified: false, reason: 'no-receipt' };
     if (checked.verdict !== 'VOID') return { notified: false, reason: checked.verdict.toLowerCase() };
     const voidKey = fingerprintFacts(checked.currentFacts);
     if (ledger.lastNotifiedVoid === voidKey) return { notified: false, reason: 'already-notified' };
@@ -237,7 +417,7 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       `StillTrue Approvals: this approval is now VOID.\n\n${checked.explanation}\n\nThe sealed receipt (${checked.receipt.seal}) no longer matches the issue. Re-approve from the StillTrue panel or revert the change.`,
     );
     const next = appendEvent({ ...ledger, lastNotifiedVoid: voidKey }, { type: 'void-notified', at: now() });
-    await store.setLedger(issueKey, next);
+    await saveLedger(storageKey, next);
     return { notified: true, verdict: 'VOID' };
   }
 
@@ -312,5 +492,51 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     };
   }
 
-  return { checkApproval, approve, listQueue, getRegister, explainDrift, requestReapproval, notifyIfVoid, seedDemo };
+  // Called by the issue-updated trigger: remember who last touched a
+  // material field, as the segregation fallback when the changelog is
+  // unavailable. Only recorded for sealed issues.
+  async function recordEditor(issueKey, issueId, editor) {
+    if (!editor || !editor.accountId) return { recorded: false };
+    const { ledger, storageKey } = await loadLedger(issueKey, issueId);
+    if (!activeReceipt(ledger)) return { recorded: false };
+    await saveLedger(storageKey, {
+      ...ledger,
+      lastEditor: { accountId: editor.accountId, displayName: editor.displayName || null, at: now() },
+    });
+    return { recorded: true };
+  }
+
+  // Daily scheduled scan: re-check every sealed approval and comment
+  // once per void state, catching anything the update trigger missed.
+  // One bad issue never fails the scan.
+  async function scanAll() {
+    const storageKeys = await store.listIssueKeys();
+    const seen = new Set();
+    const results = [];
+    for (const storageKey of storageKeys) {
+      let ledger = null;
+      try { ledger = await store.getLedger(storageKey); } catch { ledger = null; }
+      const key = (ledger && ledger.issueKey) || (storageKey.startsWith('id:') ? null : storageKey);
+      const identity = (ledger && ledger.issueId) || key;
+      if (!key || seen.has(identity)) continue;
+      seen.add(identity);
+      try {
+        const result = await notifyIfVoid(key, ledger && ledger.issueId);
+        results.push({ issueKey: key, ...result });
+      } catch (error) {
+        results.push({ issueKey: key, notified: false, reason: 'error', error: error.message });
+      }
+    }
+    return {
+      scanned: results.length,
+      notified: results.filter((r) => r.notified).length,
+      results,
+    };
+  }
+
+  return {
+    checkApproval, approve, listQueue, getRegister, explainDrift,
+    requestReapproval, notifyIfVoid, seedDemo,
+    getSettings, updateSettings, recordEditor, scanAll,
+  };
 }

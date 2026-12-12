@@ -102,6 +102,14 @@ function App() {
               {result.receipt.facts.dueDate ? ` · due ${result.receipt.facts.dueDate}` : ''}
             </Text>
           ) : null}
+          {result.segregation && result.segregation.lastEditorName ? (
+            <Text>
+              Last material change by {result.segregation.lastEditorName}.
+              {result.segregation.blocked
+                ? ' Segregation of duties: a different approver must re-approve this change.'
+                : ''}
+            </Text>
+          ) : null}
           {result.changes.map((change) => (
             <Text key={change.field}>
               {change.severity === 'material' ? '✕' : '△'} {change.reason}
@@ -115,7 +123,7 @@ function App() {
       <Inline space="space.100">
         <Button
           appearance={result.verdict === 'VALID' ? 'subtle' : 'primary'}
-          isDisabled={busy}
+          isDisabled={busy || Boolean(result.segregation && result.segregation.blocked)}
           onClick={() => act('approveIssue')}
         >
           {result.verdict === 'NONE'

@@ -71,8 +71,63 @@ function Row({ entry, siteUrl }) {
   );
 }
 
+function SettingsForm({ settings, onSaved }) {
+  const thresholds = (settings && settings.thresholds) || { amountPercent: 5, amountAbsolute: 1000, dueDateDays: 7 };
+  const [form, setForm] = useState(thresholds);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  useEffect(() => { setForm(thresholds); }, [settings]);
+  const field = (name, label, step) => (
+    <label>
+      {label}
+      <input
+        type="number"
+        step={step}
+        value={form[name]}
+        onChange={(e) => setForm({ ...form, [name]: e.target.value })}
+      />
+    </label>
+  );
+  const save = async () => {
+    setBusy(true);
+    try {
+      const saved = await invoke('updateSettings', {
+        thresholds: {
+          amountPercent: Number(form.amountPercent),
+          amountAbsolute: Number(form.amountAbsolute),
+          dueDateDays: Number(form.dueDateDays),
+        },
+      });
+      setNote('Materiality settings saved. Verdicts now use these thresholds.');
+      onSaved(saved);
+    } catch (error) {
+      setNote(error.message || 'Could not save settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="settings">
+      <p>
+        Materiality settings (Jira administrators only). An amount change voids an approval at
+        or above either amount threshold; a due date moving more than the day threshold voids it.
+        Defaults: 5%, 1,000, 7 days.
+      </p>
+      <div className="settings-form">
+        {field('amountPercent', 'Amount %', '0.1')}
+        {field('amountAbsolute', 'Amount absolute', '1')}
+        {field('dueDateDays', 'Due date days', '1')}
+        <button className="primary" disabled={busy} onClick={save}>
+          {busy ? 'Saving…' : 'Save settings'}
+        </button>
+      </div>
+      {note && <p>{note}</p>}
+    </div>
+  );
+}
+
 function App() {
-  const [state, setState] = useState({ loading: true, queue: [], totals: null });
+  const [state, setState] = useState({ loading: true, queue: [], totals: null, settings: null });
   const [projectKey, setProjectKey] = useState('');
   const [seeding, setSeeding] = useState(false);
   const [seeded, setSeeded] = useState(null);
@@ -88,8 +143,8 @@ function App() {
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const { queue, totals } = await invoke('getQueue', {});
-      setState({ loading: false, queue, totals });
+      const { queue, totals, settings } = await invoke('getQueue', {});
+      setState({ loading: false, queue, totals, settings });
     } catch (error) {
       setState({ loading: false, queue: [], totals: null, error: error.message || 'Could not load the register.' });
     }
@@ -219,11 +274,19 @@ function App() {
       <details className="rules">
         <summary>What voids an approval, and how to add the workflow gate</summary>
         <p>
-          Material: amount moves 5% or 1,000 or more, vendor changes, due date moves more than 7
-          days or is removed, a number inside the approved wording changes, the scope is
-          substantially rewritten, or an approval label is removed. Assignee, priority, small
-          amount and date moves, and light wording edits drift and are recorded without voiding.
+          Material: amount moves {state.settings ? state.settings.thresholds.amountPercent : 5}% or{' '}
+          {state.settings ? state.settings.thresholds.amountAbsolute.toLocaleString() : '1,000'} or
+          more, vendor changes, due date moves more than{' '}
+          {state.settings ? state.settings.thresholds.dueDateDays : 7} days or is removed, a number
+          inside the approved wording changes, the scope is substantially rewritten, or an
+          approval label is removed. Assignee, priority, small amount and date moves, and light
+          wording edits drift and are recorded without voiding. The person who changed a material
+          fact cannot re-approve their own change while another approver is on record.
         </p>
+        <SettingsForm
+          settings={state.settings}
+          onSaved={(saved) => setState((s) => ({ ...s, settings: saved }))}
+        />
         <p>
           Workflow gate (optional, project admin): open the workflow, edit the completion
           transition, add the validator “StillTrue approval is not void”, publish. Void approvals

@@ -17,6 +17,7 @@ const MATERIAL_CHANGELOG_FIELDS = new Set([
 export async function onIssueUpdated(event) {
   const issueKey = event && event.issue && event.issue.key;
   if (!issueKey) return;
+  const issueId = event.issue.id || null;
   const items = (event.changelog && event.changelog.items) || [];
   const touched = items.some(
     (item) =>
@@ -25,7 +26,12 @@ export async function onIssueUpdated(event) {
   );
   if (items.length && !touched) return;
   try {
-    await appService().notifyIfVoid(issueKey);
+    const service = appService();
+    const editor = event.user && event.user.accountId
+      ? { accountId: event.user.accountId, displayName: event.user.displayName || null }
+      : null;
+    if (editor) await service.recordEditor(issueKey, issueId, editor);
+    await service.notifyIfVoid(issueKey, issueId);
   } catch (error) {
     // A failed notification must not fail the trigger; the panel, queue,
     // and validator still compute the verdict live from the receipt.

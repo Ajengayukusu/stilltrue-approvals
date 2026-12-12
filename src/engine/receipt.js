@@ -37,7 +37,9 @@ export function appendReceipt(ledger, receipt) {
   );
   receipts.push(receipt);
   return {
+    ...(ledger || {}),
     issueKey: receipt.issueKey,
+    issueId: receipt.issueId || (ledger && ledger.issueId) || null,
     receipts,
     events: [...((ledger && ledger.events) || [])],
   };

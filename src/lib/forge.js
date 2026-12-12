@@ -41,9 +41,52 @@ function adf(text) {
   };
 }
 
+const MATERIAL_CHANGELOG_FIELDS = new Set([
+  'summary', 'description', 'duedate', 'assignee', 'priority', 'labels',
+]);
+
+// Latest author of a material-field change after `sinceIso`, from the
+// issue changelog. Covered by the existing read:jira-work scope.
+async function lastEditorWith(client, issueKey, sinceIso) {
+  const data = await jiraJson(
+    await client.requestJira(route`/rest/api/3/issue/${issueKey}?expand=changelog&fields=summary`),
+    'issue changelog read',
+  );
+  const histories = (data.changelog && data.changelog.histories) || [];
+  const sorted = [...histories].sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+  for (const history of sorted) {
+    if (sinceIso && !(Date.parse(history.created) > Date.parse(sinceIso))) continue;
+    const touched = (history.items || []).some(
+      (item) =>
+        MATERIAL_CHANGELOG_FIELDS.has(String(item.fieldId || item.field || '').toLowerCase()) ||
+        String(item.fieldId || '').startsWith('customfield_'),
+    );
+    if (touched && history.author && history.author.accountId) {
+      return {
+        accountId: history.author.accountId,
+        displayName: history.author.displayName || null,
+        at: history.created,
+      };
+    }
+  }
+  return null;
+}
+
 export function jiraAsUser() {
   const client = api.asUser();
   return {
+    async getLastEditor(issueKey, sinceIso) {
+      return lastEditorWith(client, issueKey, sinceIso);
+    },
+    async canAdminister() {
+      const data = await jiraJson(
+        await client.requestJira(route`/rest/api/3/mypermissions?permissions=ADMINISTER`),
+        'admin permission check',
+      );
+      return Boolean(
+        data.permissions && data.permissions.ADMINISTER && data.permissions.ADMINISTER.havePermission,
+      );
+    },
     async getIssue(issueKey) {
       return jiraJson(await client.requestJira(route`/rest/api/3/issue/${issueKey}`), 'issue read');
     },
@@ -139,6 +182,12 @@ export function jiraAsApp() {
         'comment',
       );
     },
+    async getLastEditor(issueKey, sinceIso) {
+      return lastEditorWith(client, issueKey, sinceIso);
+    },
+    async listFields() {
+      return jiraJson(await client.requestJira(route`/rest/api/3/field`), 'field list');
+    },
   };
 }
 
@@ -152,6 +201,9 @@ export function kvsStore() {
     },
     async setLedger(issueKey, ledger) {
       await kvs.set(`${LEDGER_PREFIX}${issueKey}`, ledger);
+    },
+    async deleteLedger(issueKey) {
+      await kvs.delete(`${LEDGER_PREFIX}${issueKey}`);
     },
     async listIssueKeys() {
       const keys = [];

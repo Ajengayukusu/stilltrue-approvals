@@ -18,13 +18,19 @@ function contextIssueKey(context) {
 
 resolver.define('getQueue', async ({ payload }) => {
   const projectKey = optionalProjectKey(payload && payload.projectKey);
-  const { queue, totals } = await userService().getRegister(projectKey);
-  return { queue, totals, generatedAt: new Date().toISOString() };
+  const { queue, totals, settings } = await userService().getRegister(projectKey);
+  return { queue, totals, settings, generatedAt: new Date().toISOString() };
 });
+
+resolver.define('getSettings', async () => userService().getSettings());
+
+resolver.define('updateSettings', async ({ payload, context }) =>
+  userService().updateSettings(payload && payload.thresholds, requireAccountId(context.accountId)),
+);
 
 resolver.define('checkIssue', async ({ payload, context }) => {
   const issueKey = requireIssueKey(payload && payload.issueKey, contextIssueKey(context));
-  return userService().checkApproval(issueKey);
+  return userService().checkApproval(issueKey, context.accountId || null);
 });
 
 resolver.define('approveIssue', async ({ payload, context }) => {
