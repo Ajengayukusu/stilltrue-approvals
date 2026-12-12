@@ -123,9 +123,9 @@ Rovo.
 ## Status
 
 Registered as app `25709e97-4e3e-457e-926d-e1239b98bd27`. Development
-v3.0.0 is installed in Jira on the Forge demo site
+v3.1.0 is installed in Jira on the Forge demo site
 `one-atlas-azqc.atlassian.net` (12 Dec 2026), and the same code is
-deployed to the production environment as v2.0.0 (12 Dec 2026, Runs on
+deployed to the production environment as v2.1.0 (13 Dec 2026, Runs on
 Atlassian eligible; version numbers are per environment). Live flow
 verified on the demo site: seed creates three labelled issues,
 sealing shows “Still true”, editing the amount in the summary voids
