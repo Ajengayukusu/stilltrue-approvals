@@ -136,8 +136,11 @@ pass; `forge lint` reports no issues. Scopes are frozen at
 with no external egress. Distribution sharing is enabled for Jira and
 the judge installation link is provided in the Codegeist submission;
 opening it reaches the install confirmation with exactly the four
-permissions above. Not yet done: MCP activation check with an
-external client, and a clean-site production install test.
+permissions above. MCP activation is verified live: the four tools
+were enabled in Atlassian Administration under Connected apps, all
+four appeared in Rovo Studio, and calling `list_void_approvals`
+returned the void approval with its changed-fact reason. Not yet
+done: a clean-site production install test.
 
 Known limits, stated plainly: segregation of duties relies on the
 issue changelog identifying the last material editor; when no editor
