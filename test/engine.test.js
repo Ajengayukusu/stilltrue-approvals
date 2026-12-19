@@ -12,6 +12,7 @@ import {
   appendEvent,
   activeReceipt,
   verdictFor,
+  addApprover,
   rankQueue,
   riskScore,
 } from '../src/engine/index.js';
@@ -193,7 +194,9 @@ test('receipt seals facts and fingerprint; ledger is append-only', () => {
 
 test('verdictFor: NONE, VALID, DRIFTED, VOID with summaries', () => {
   assert.equal(verdictFor(null, BASE).verdict, 'NONE');
-  const receipt = createReceipt({ issueKey: 'FIN-1', approvedBy: 'user-1', facts: BASE });
+  // BASE amount is 12,500, so the quorum is two distinct approvers.
+  const sealed = createReceipt({ issueKey: 'FIN-1', approvedBy: 'user-1', facts: BASE });
+  const receipt = addApprover(sealed, { accountId: 'user-2' });
   const ledger = appendReceipt(null, receipt);
   assert.equal(verdictFor(ledger, BASE).verdict, 'VALID');
   assert.equal(verdictFor(ledger, { ...BASE, dueDate: '2026-12-23' }).verdict, 'DRIFTED');

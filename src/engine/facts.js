@@ -24,6 +24,11 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   // Text similarity (token Jaccard) at or above this is a cosmetic edit;
   // below it the wording of the approved scope has materially changed.
   textSimilarity: 0.85,
+  // A sealed approval expires this many days after it was first sealed,
+  // even if no fact changed. Configurable per installation (1 to 730);
+  // the expiry is stamped on each receipt at seal time, so changing the
+  // setting never moves the expiry of receipts already sealed.
+  expiryDays: 90,
 });
 
 export function normaliseText(value) {

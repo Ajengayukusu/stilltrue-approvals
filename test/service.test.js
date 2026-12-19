@@ -110,8 +110,12 @@ test('discoverFieldMap matches amount/vendor custom fields by name and type', ()
 test('approve seals, edit voids, queue lists it, re-approve restores VALID', async () => {
   const { issues, service } = fakeWorld();
   assert.equal((await service.checkApproval('FIN-1')).verdict, 'NONE');
-  const sealed = await service.approve('FIN-1', 'user-1');
+  // 12,500 needs two distinct approvers: first seal collects, second completes.
+  const collecting = await service.approve('FIN-1', 'user-1');
+  assert.equal(collecting.verdict, 'COLLECTING');
+  const sealed = await service.approve('FIN-1', 'user-2');
   assert.equal(sealed.verdict, 'VALID');
+  assert.equal(sealed.receipt.id, collecting.receipt.id);
   assert.ok(sealed.receipt.seal.includes('…'));
 
   issues['FIN-1'].fields.customfield_10001 = 15000; // +20%
@@ -124,7 +128,10 @@ test('approve seals, edit voids, queue lists it, re-approve restores VALID', asy
   assert.equal(queue[0].issueKey, 'FIN-1');
   assert.equal((await service.listQueue('OPS')).length, 0);
 
-  const resealed = await service.approve('FIN-1', 'user-2');
+  // Re-sealing 15,000 starts a new receipt that also needs two approvers.
+  const resealing = await service.approve('FIN-1', 'user-2');
+  assert.equal(resealing.verdict, 'COLLECTING');
+  const resealed = await service.approve('FIN-1', 'user-1');
   assert.equal(resealed.verdict, 'VALID');
   assert.equal(resealed.history.length, 2);
   assert.equal(resealed.history[0].status, 'SUPERSEDED');
@@ -134,6 +141,7 @@ test('requestReapproval comments only when void or drifted', async () => {
   const { issues, comments, service } = fakeWorld();
   await assert.rejects(() => service.requestReapproval('FIN-1', 'user-1'), /no sealed approval/);
   await service.approve('FIN-1', 'user-1');
+  await service.approve('FIN-1', 'user-2'); // complete the two-approver quorum
   const valid = await service.requestReapproval('FIN-1', 'user-1');
   assert.equal(valid.commented, false);
   assert.equal(comments.length, 0);
@@ -219,7 +227,7 @@ test('seedDemo is idempotent and register totals count every sealed approval', a
   assert.deepEqual(second.issues, first.issues);
   assert.match(second.nextStep, /edit the amount/);
   const register = await service.getRegister(null);
-  assert.deepEqual(register.totals, { sealed: 1, valid: 1, void: 0, drifted: 0 });
+  assert.deepEqual(register.totals, { sealed: 1, valid: 1, void: 0, drifted: 0, collecting: 0, expired: 0 });
   assert.equal(register.queue.length, 0);
 });
 

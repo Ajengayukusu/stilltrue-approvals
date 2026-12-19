@@ -88,6 +88,8 @@ button.primary:hover:not(:disabled) { background: #0a5548; }
 .ledger-counts b { color: var(--ink); font-family: Georgia, serif; font-size: 18px; margin-right: 6px; }
 .ledger-counts .void b { color: var(--stamp); }
 .ledger-counts .drifted b { color: var(--amber); }
+.ledger-counts .collecting b { color: var(--seal); }
+.ledger-counts .expired b { color: var(--stamp); }
 
 .rows { background: var(--sheet); border: 1px solid var(--rule); border-top: none; }
 
@@ -115,6 +117,8 @@ button.primary:hover:not(:disabled) { background: #0a5548; }
 }
 .stamp.void { color: var(--stamp); }
 .stamp.drifted { color: var(--amber); }
+.stamp.collecting { color: var(--seal); font-size: 10.5px; letter-spacing: 0.08em; }
+.stamp.expired { color: var(--stamp); }
 
 .row h2 { margin: 0; font-size: 15px; }
 .row h2 .key { font-family: ui-monospace, "SF Mono", Menlo, monospace; color: var(--seal); margin-right: 8px; }

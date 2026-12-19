@@ -1,12 +1,15 @@
 import {
   activeReceipt,
+  addApprover,
+  amountAtRiskFacts,
+  approversOf,
   DEFAULT_THRESHOLDS,
-  numbersIn,
   appendEvent,
   appendReceipt,
   createReceipt,
   factsFromIssue,
   fingerprintFacts,
+  quorumOf,
   rankQueue,
   shortFingerprint,
   verdictFor,
@@ -48,10 +51,8 @@ export function discoverFieldMap(fields) {
 // summary (where demo and many real approvals state the amount). This is
 // an ordering signal only; verdicts never use it.
 export function amountAtRisk(receipt, facts) {
-  if (receipt && receipt.facts && typeof receipt.facts.amount === 'number') return receipt.facts.amount;
-  const summary = (receipt && receipt.facts && receipt.facts.summary) || (facts && facts.summary);
-  const numbers = numbersIn(summary);
-  return numbers.length ? Math.max(...numbers) : null;
+  if (receipt && receipt.facts) return amountAtRiskFacts(receipt.facts);
+  return amountAtRiskFacts(facts || {});
 }
 
 // Admin-configurable materiality thresholds. Defaults are exactly the
@@ -70,6 +71,8 @@ export function normaliseThresholds(input) {
   if (absolute !== null) t.amountAbsolute = absolute;
   const days = num(input.dueDateDays, 0, 365);
   if (days !== null) t.dueDateDays = Math.round(days);
+  const expiry = num(input.expiryDays, 1, 730);
+  if (expiry !== null) t.expiryDays = Math.round(expiry);
   return t;
 }
 
@@ -80,12 +83,51 @@ export function validateThresholds(input) {
     if (!Number.isFinite(n) || n < min || n > max) {
       throw new Error(`${label} must be a number between ${min} and ${max}.`);
     }
-    return name === 'dueDateDays' ? Math.round(n) : n;
+    return name === 'dueDateDays' || name === 'expiryDays' ? Math.round(n) : n;
   };
   return {
     amountPercent: check('amountPercent', input.amountPercent, 0.1, 100, 'Amount percent threshold'),
     amountAbsolute: check('amountAbsolute', input.amountAbsolute, 0, 1000000000, 'Amount absolute threshold'),
     dueDateDays: check('dueDateDays', input.dueDateDays, 0, 365, 'Due date threshold (days)'),
+    // Optional on the wire so settings saved before expiry existed (and
+    // clients that do not send it) keep the default instead of failing;
+    // when sent it is validated like every other threshold.
+    expiryDays:
+      input.expiryDays === undefined || input.expiryDays === null
+        ? DEFAULT_THRESHOLDS.expiryDays
+        : check('expiryDays', input.expiryDays, 1, 730, 'Approval expiry (days)'),
+  };
+}
+
+// Workflow validator decision, kept pure so it is unit-testable without
+// Forge. VOID, EXPIRED, and COLLECTING block the transition, each with
+// its reason; NONE (nothing sealed), VALID, and DRIFTED pass. The
+// validator handler itself fails open on infrastructure errors.
+export function validatorDecision(checked) {
+  if (!checked || checked.verdict === 'NONE' || checked.verdict === 'VALID' || checked.verdict === 'DRIFTED') {
+    return { result: true };
+  }
+  if (checked.verdict === 'COLLECTING') {
+    const quorum = checked.quorum || {};
+    return {
+      result: false,
+      errorMessage:
+        `StillTrue Approvals: this approval is still collecting approvals ` +
+        `(${quorum.approved} of ${quorum.required} distinct approvers sealed). ` +
+        'A different approver must add their approval in the StillTrue panel before this can complete.',
+    };
+  }
+  if (checked.verdict === 'EXPIRED') {
+    return {
+      result: false,
+      errorMessage:
+        `StillTrue Approvals: this approval has expired. ${checked.explanation} ` +
+        'Re-approve the current facts from the StillTrue panel to renew the seal.',
+    };
+  }
+  return {
+    result: false,
+    errorMessage: `StillTrue Approvals: this approval is void. ${checked.explanation} Re-approve from the StillTrue panel or revert the change.`,
   };
 }
 
@@ -194,7 +236,7 @@ export function createService({ jira, store, now = () => new Date().toISOString(
 
   function segregationFor(ledger, receipt, verdict, editor, viewerAccountId) {
     if (!receipt || verdict !== 'VOID') return null;
-    const approvers = [...new Set((ledger.receipts || []).map((r) => r.approvedBy))];
+    const approvers = [...new Set((ledger.receipts || []).flatMap((r) => approversOf(r).map((a) => a.accountId)))];
     const otherApproverExists = approvers.some((id) => id !== (editor && editor.accountId));
     const blocked = Boolean(
       editor && viewerAccountId && editor.accountId === viewerAccountId && otherApproverExists,
@@ -216,7 +258,8 @@ export function createService({ jira, store, now = () => new Date().toISOString(
   }
 
   function present(issueKey, ledger, facts, issue, thresholds, segregation = null) {
-    const { verdict, receipt, changes, summary } = verdictFor(ledger, facts, thresholds);
+    const { verdict, receipt, changes, summary, quorum, expiresAt, chainValid } =
+      verdictFor(ledger, facts, thresholds, now());
     return {
       issueKey,
       issueId: issue ? issue.id : receipt && receipt.issueId,
@@ -228,14 +271,22 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       currentFacts: facts,
       amountAtRisk: amountAtRisk(receipt, facts),
       segregation,
+      quorum,
+      expiresAt,
+      chainValid,
       receipt: receipt
         ? {
             id: receipt.id,
             approvedBy: receipt.approvedBy,
             approvedByName: receipt.approvedByName || null,
             approvedAt: receipt.approvedAt,
+            approvers: approversOf(receipt),
+            requiredApprovals: quorum.required,
+            expiresAt,
             fingerprint: receipt.fingerprint,
             seal: shortFingerprint(receipt.fingerprint),
+            chainHash: receipt.chainHash || null,
+            prevChainHash: receipt.prevChainHash || null,
             facts: receipt.facts,
           }
         : null,
@@ -246,6 +297,9 @@ export function createService({ jira, store, now = () => new Date().toISOString(
             approvedBy: r.approvedBy,
             approvedByName: r.approvedByName || null,
             approvedAt: r.approvedAt,
+            approvers: approversOf(r),
+            requiredApprovals: quorumOf(r).required,
+            expiresAt: r.expiresAt || null,
             seal: shortFingerprint(r.fingerprint),
           }))
         : [],
@@ -255,7 +309,7 @@ export function createService({ jira, store, now = () => new Date().toISOString(
   async function checkApproval(issueKey, viewerAccountId = null) {
     const [{ issue, facts }, thresholds] = await Promise.all([currentFacts(issueKey), settings()]);
     const { ledger } = await loadLedger(issueKey, issue && issue.id);
-    const { verdict, receipt } = verdictFor(ledger, facts, thresholds);
+    const { verdict, receipt } = verdictFor(ledger, facts, thresholds, now());
     const editor = receipt && verdict === 'VOID'
       ? await lastMaterialEditor(issueKey, ledger, receipt)
       : null;
@@ -265,6 +319,15 @@ export function createService({ jira, store, now = () => new Date().toISOString(
 
   // Seal (or re-seal) the approval. Human action from the issue panel;
   // deliberately not exposed to the agent.
+  //
+  // Quorum path: when the current facts fingerprint identically to the
+  // sealed facts and the seal has not expired, a different approver
+  // joins that same active receipt (completing the quorum, or adding
+  // their name to a complete one). The same person twice is refused, so
+  // a complete approval can never be downgraded back to collecting by
+  // re-sealing identical facts. Any other seal (first seal, changed
+  // facts, expiry renewal) creates a new receipt chained onto the
+  // previous one and supersedes it.
   async function approve(issueKey, accountId) {
     if (typeof jira.canEditIssue === 'function' && !(await jira.canEditIssue(issueKey))) {
       throw new Error(`You need edit permission on ${issueKey} to seal its approval.`);
@@ -276,7 +339,7 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     // record. A solo approver (no other approver ever recorded) can
     // still re-seal, so single-person teams and the judge demo loop
     // keep working; the receipt trail shows exactly who did what.
-    const before = verdictFor(ledger, facts, thresholds);
+    const before = verdictFor(ledger, facts, thresholds, now());
     if (before.receipt && before.verdict === 'VOID') {
       const editor = await lastMaterialEditor(issueKey, ledger, before.receipt);
       const seg = segregationFor(ledger, before.receipt, before.verdict, editor, accountId);
@@ -290,6 +353,37 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       approvedByName = null; // the account id on the receipt still identifies the approver
     }
     const previous = activeReceipt(ledger);
+    if (
+      previous &&
+      (before.verdict === 'COLLECTING' || before.verdict === 'VALID') &&
+      fingerprintFacts(facts) === previous.fingerprint
+    ) {
+      const quorum = quorumOf(previous);
+      if (quorum.approvers.some((a) => a.accountId === accountId)) {
+        throw new Error(
+          `You have already approved these facts (${quorum.approved} of ${quorum.required} approvals). ` +
+            'A different approver must add the next approval; the same person cannot count twice.',
+        );
+      }
+      const joined = addApprover(previous, { accountId, name: approvedByName, at: now() });
+      let next = {
+        ...ledger,
+        receipts: ledger.receipts.map((r) => (r.id === previous.id ? joined : r)),
+      };
+      next = appendEvent(next, {
+        type: 'approval-added',
+        by: accountId,
+        receiptId: joined.id,
+        approved: quorum.approved + 1,
+        required: quorum.required,
+        at: now(),
+      });
+      await saveLedger(storageKey, next);
+      return present(issueKey, next, facts, issue, thresholds);
+    }
+    const last = ledger && ledger.receipts && ledger.receipts.length
+      ? ledger.receipts[ledger.receipts.length - 1]
+      : null;
     const receipt = createReceipt({
       issueKey,
       issueId: issue.id,
@@ -298,6 +392,8 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       approvedAt: now(),
       facts,
       supersedes: previous ? previous.id : null,
+      expiryDays: thresholds.expiryDays,
+      prevChainHash: (last && last.chainHash) || null,
     });
     let next = appendReceipt(ledger, receipt);
     next = appendEvent(next, {
@@ -342,7 +438,9 @@ export function createService({ jira, store, now = () => new Date().toISOString(
         (!projectKey || entry.issueKey.startsWith(`${projectKey}-`)),
     );
     const entries = sealed
-      .filter((entry) => entry.verdict === 'VOID' || entry.verdict === 'DRIFTED')
+      .filter((entry) =>
+        ['VOID', 'DRIFTED', 'COLLECTING', 'EXPIRED'].includes(entry.verdict),
+      )
       .map((entry) => ({
         ...entry,
         amount: entry.amountAtRisk,
@@ -355,6 +453,8 @@ export function createService({ jira, store, now = () => new Date().toISOString(
         valid: sealed.filter((entry) => entry.verdict === 'VALID').length,
         void: sealed.filter((entry) => entry.verdict === 'VOID').length,
         drifted: sealed.filter((entry) => entry.verdict === 'DRIFTED').length,
+        collecting: sealed.filter((entry) => entry.verdict === 'COLLECTING').length,
+        expired: sealed.filter((entry) => entry.verdict === 'EXPIRED').length,
       },
       settings: await getSettings(),
     };
@@ -374,6 +474,10 @@ export function createService({ jira, store, now = () => new Date().toISOString(
       seal: checked.receipt ? checked.receipt.seal : null,
       approvedAt: checked.receipt ? checked.receipt.approvedAt : null,
       approvedByName: checked.receipt ? checked.receipt.approvedByName : null,
+      quorum: checked.quorum,
+      approvers: checked.receipt ? checked.receipt.approvers : [],
+      expiresAt: checked.expiresAt,
+      chainValid: checked.chainValid,
     };
   }
 
@@ -388,11 +492,17 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     if (checked.verdict === 'VALID') {
       return { issueKey, verdict: 'VALID', commented: false, explanation: 'Approval is still true; no re-approval needed.' };
     }
+    const closing =
+      checked.verdict === 'COLLECTING'
+        ? 'Please add your approval from the StillTrue panel if you agree with these facts. A different approver is needed; the same person cannot count twice.'
+        : checked.verdict === 'EXPIRED'
+          ? 'Please re-approve the current facts from the StillTrue panel to renew the expired seal.'
+          : 'Please review the changed facts and re-approve from the StillTrue panel, or revert the change.';
     const lines = [
       `StillTrue Approvals: the approval on ${issueKey} is ${checked.verdict}.`,
       checked.explanation,
       note ? `Note: ${note}` : null,
-      'Please review the changed facts and re-approve from the StillTrue panel, or revert the change.',
+      closing,
     ].filter(Boolean);
     await jira.addComment(issueKey, lines.join('\n\n'));
     const { ledger, storageKey } = await loadLedger(issueKey, checked.issueId);
@@ -403,12 +513,32 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     return { issueKey, verdict: checked.verdict, commented: true, explanation: checked.explanation };
   }
 
-  // Trigger path: when an edit voids an approval, comment once per void
-  // state (keyed by current fingerprint) so repeated edits do not spam.
+  // Trigger and daily-scan path: comment once per void state (keyed by
+  // current fingerprint) and once per expired receipt, so repeated
+  // edits and daily scans do not spam. COLLECTING is not commented: the
+  // panel and register show the quorum progress, and the seal itself is
+  // the visible act. Re-approval requests for collecting approvals go
+  // through the explicit requestReapproval action.
   async function notifyIfVoid(issueKey, issueId = null) {
     const checked = await checkApproval(issueKey);
     const { ledger, storageKey } = await loadLedger(issueKey, issueId || checked.issueId);
-    if (!activeReceipt(ledger)) return { notified: false, reason: 'no-receipt' };
+    const receipt = activeReceipt(ledger);
+    if (!receipt) return { notified: false, reason: 'no-receipt' };
+    if (checked.verdict === 'EXPIRED') {
+      if (ledger.lastNotifiedExpired === receipt.id) {
+        return { notified: false, reason: 'already-notified' };
+      }
+      await jira.addComment(
+        issueKey,
+        `StillTrue Approvals: this approval has EXPIRED.\n\n${checked.explanation}\n\nThe sealed receipt (${checked.receipt.seal}) is past its expiry. Re-approve the current facts from the StillTrue panel to renew it.`,
+      );
+      const next = appendEvent(
+        { ...ledger, lastNotifiedExpired: receipt.id },
+        { type: 'expired-notified', receiptId: receipt.id, at: now() },
+      );
+      await saveLedger(storageKey, next);
+      return { notified: true, verdict: 'EXPIRED' };
+    }
     if (checked.verdict !== 'VOID') return { notified: false, reason: checked.verdict.toLowerCase() };
     const voidKey = fingerprintFacts(checked.currentFacts);
     if (ledger.lastNotifiedVoid === voidKey) return { notified: false, reason: 'already-notified' };
@@ -434,13 +564,13 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     }
     const samples = [
       {
-        summary: '[StillTrue demo] Pay invoice 1042 — 12,500 for office laptops',
-        description: 'Demo issue created by StillTrue Approvals. Approve it, then edit the amount in the summary to watch the approval void.',
+        summary: '[StillTrue demo] Pay invoice 1042 — 8,500 for office laptops',
+        description: 'Demo issue created by StillTrue Approvals. Approve it, then edit the amount in the summary to watch the approval void. Amounts of 10,000 or more need two distinct approvers, and 100,000 or more need three.',
         labels: ['stilltrue-demo', 'finance'],
       },
       {
         summary: '[StillTrue demo] Renew vendor contract — 48,000 annual',
-        description: 'Demo issue created by StillTrue Approvals. Seal an approval, then move the due date by more than a week.',
+        description: 'Demo issue created by StillTrue Approvals. At 48,000 this needs two distinct approvers: seal it and it collects approvals until a second person seals the same facts. Then move the due date by more than a week to void it.',
         labels: ['stilltrue-demo', 'legal'],
       },
       {
@@ -507,7 +637,8 @@ export function createService({ jira, store, now = () => new Date().toISOString(
   }
 
   // Daily scheduled scan: re-check every sealed approval and comment
-  // once per void state, catching anything the update trigger missed.
+  // once per void state and once per expired receipt, catching anything
+  // the update trigger missed and every expiry as it passes.
   // One bad issue never fails the scan.
   async function scanAll() {
     const storageKeys = await store.listIssueKeys();

@@ -4,7 +4,9 @@
 // drifted. Log-scaled amount keeps one huge invoice from permanently
 // burying every other void approval.
 
-const SEVERITY_WEIGHT = { VOID: 3, DRIFTED: 1, VALID: 0, NONE: 0 };
+// VOID is worst (facts changed), then EXPIRED (seal ran out), then
+// COLLECTING (quorum incomplete) and DRIFTED (within tolerance).
+const SEVERITY_WEIGHT = { VOID: 3, EXPIRED: 2, COLLECTING: 1.5, DRIFTED: 1, VALID: 0, NONE: 0 };
 
 export function riskScore({ verdict, amount, approvedAt, now }) {
   const weight = SEVERITY_WEIGHT[verdict] || 0;

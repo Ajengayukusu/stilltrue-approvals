@@ -42,6 +42,19 @@ function Row({ entry, siteUrl }) {
           <code>{entry.receipt ? entry.receipt.seal : '—'}</code>
           {entry.status ? ` · status ${entry.status}` : ''}
           {entry.amountAtRisk ? ` · ${entry.amountAtRisk.toLocaleString()} at risk` : ''}
+          {entry.quorum
+            ? ` · ${entry.quorum.approved} of ${entry.quorum.required} approvals (${entry.quorum.approvers
+                .map((a) => a.name || a.accountId)
+                .join(', ')})`
+            : ''}
+          {entry.expiresAt
+            ? ` · ${entry.verdict === 'EXPIRED' ? 'expired' : 'expires'} ${new Date(entry.expiresAt).toLocaleDateString()}`
+            : ''}
+          {entry.chainValid === true
+            ? ' · chain verified'
+            : entry.chainValid === false
+              ? ' · chain broken'
+              : ' · chain not recorded for older receipts'}
         </p>
         {open && (
           <div className="diff">
@@ -54,11 +67,15 @@ function Row({ entry, siteUrl }) {
           </div>
         )}
         <div>
-          <button className="toggle" onClick={() => setOpen(!open)}>
-            {open ? 'Hide changed facts' : `Show ${entry.changes.length} changed fact${entry.changes.length === 1 ? '' : 's'}`}
-          </button>{' '}
+          {entry.changes.length ? (
+            <>
+              <button className="toggle" onClick={() => setOpen(!open)}>
+                {open ? 'Hide changed facts' : `Show ${entry.changes.length} changed fact${entry.changes.length === 1 ? '' : 's'}`}
+              </button>{' '}
+            </>
+          ) : null}
           <button className="toggle" disabled={busy} onClick={request}>
-            Request re-approval
+            {entry.verdict === 'COLLECTING' ? 'Request another approver' : 'Request re-approval'}
           </button>
         </div>
         {note && <p className="meta">{note}</p>}
@@ -72,7 +89,7 @@ function Row({ entry, siteUrl }) {
 }
 
 function SettingsForm({ settings, onSaved }) {
-  const thresholds = (settings && settings.thresholds) || { amountPercent: 5, amountAbsolute: 1000, dueDateDays: 7 };
+  const thresholds = (settings && settings.thresholds) || { amountPercent: 5, amountAbsolute: 1000, dueDateDays: 7, expiryDays: 90 };
   const [form, setForm] = useState(thresholds);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
@@ -96,9 +113,10 @@ function SettingsForm({ settings, onSaved }) {
           amountPercent: Number(form.amountPercent),
           amountAbsolute: Number(form.amountAbsolute),
           dueDateDays: Number(form.dueDateDays),
+          expiryDays: Number(form.expiryDays),
         },
       });
-      setNote('Materiality settings saved. Verdicts now use these thresholds.');
+      setNote('Settings saved. Verdicts now use these thresholds; new seals use this expiry.');
       onSaved(saved);
     } catch (error) {
       setNote(error.message || 'Could not save settings.');
@@ -109,14 +127,17 @@ function SettingsForm({ settings, onSaved }) {
   return (
     <div className="settings">
       <p>
-        Materiality settings (Jira administrators only). An amount change voids an approval at
-        or above either amount threshold; a due date moving more than the day threshold voids it.
-        Defaults: 5%, 1,000, 7 days.
+        Materiality and expiry settings (Jira administrators only). An amount change voids an
+        approval at or above either amount threshold; a due date moving more than the day
+        threshold voids it. Approvals expire after the expiry period (1 to 730 days); changing it
+        affects new seals only, never receipts already sealed. Defaults: 5%, 1,000, 7 days, expiry
+        90 days.
       </p>
       <div className="settings-form">
         {field('amountPercent', 'Amount %', '0.1')}
         {field('amountAbsolute', 'Amount absolute', '1')}
         {field('dueDateDays', 'Due date days', '1')}
+        {field('expiryDays', 'Expiry days', '1')}
         <button className="primary" disabled={busy} onClick={save}>
           {busy ? 'Saving…' : 'Save settings'}
         </button>
@@ -167,7 +188,7 @@ function App() {
     }
   };
 
-  const totals = state.totals || { sealed: 0, valid: 0, void: 0, drifted: 0 };
+  const totals = state.totals || { sealed: 0, valid: 0, void: 0, drifted: 0, collecting: 0, expired: 0 };
 
   return (
     <main className="register">
@@ -190,6 +211,12 @@ function App() {
         </span>
         <span className="drifted">
           <b>{totals.drifted}</b>drifted
+        </span>
+        <span className="collecting">
+          <b>{totals.collecting || 0}</b>collecting approvals
+        </span>
+        <span className="expired">
+          <b>{totals.expired || 0}</b>expired
         </span>
         <span>
           <b>{totals.valid}</b>still true
@@ -244,8 +271,9 @@ function App() {
           <h2>No approval is untrue</h2>
           <p>
             Seal an approval from the StillTrue panel on any issue. If a material fact changes
-            afterwards, it appears here as VOID. New here? Create three labelled demo issues and
-            try it in two minutes.
+            afterwards, it appears here as VOID; approvals still collecting their quorum and
+            expired seals appear here too. New here? Create three labelled demo issues and try it
+            in two minutes.
           </p>
           <div className="seed-form">
             <input
@@ -269,7 +297,8 @@ function App() {
 
       <p className="footnote">
         Verdicts are computed live from each sealed receipt and the current issue. Receipts are
-        append-only; re-approval seals a new receipt and never edits the old one.
+        append-only and hash-chained to the receipt before them; re-approval seals a new receipt
+        and never edits the old one.
       </p>
       <details className="rules">
         <summary>What voids an approval, and how to add the workflow gate</summary>
@@ -283,14 +312,23 @@ function App() {
           wording edits drift and are recorded without voiding. The person who changed a material
           fact cannot re-approve their own change while another approver is on record.
         </p>
+        <p>
+          Quorum, expiry, and chain: amounts of 10,000 or more need two distinct approvers on the
+          same facts, and 100,000 or more need three; until then the approval is COLLECTING and
+          the same person cannot count twice. Every seal expires after the configured expiry
+          period (default 90 days) and then reads EXPIRED until renewed; a material change still
+          voids it first. Each receipt is hash-chained to the one before it, so editing, removing,
+          or reordering a receipt breaks chain verification in the panel and this register.
+        </p>
         <SettingsForm
           settings={state.settings}
           onSaved={(saved) => setState((s) => ({ ...s, settings: saved }))}
         />
         <p>
           Workflow gate (optional, project admin): open the workflow, edit the completion
-          transition, add the validator “StillTrue approval is not void”, publish. Void approvals
-          can then no longer be completed; issues without a sealed approval pass.
+          transition, add the validator “StillTrue approval is not void”, publish. Void, expired,
+          and still-collecting approvals can then no longer be completed; issues without a sealed
+          approval pass.
         </p>
       </details>
     </main>

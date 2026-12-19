@@ -20,6 +20,10 @@ export async function checkApproval(payload, context) {
     seal: result.receipt ? result.receipt.seal : null,
     approvedAt: result.receipt ? result.receipt.approvedAt : null,
     approvedByName: result.receipt ? result.receipt.approvedByName : null,
+    quorum: result.quorum,
+    approvers: result.receipt ? result.receipt.approvers : [],
+    expiresAt: result.expiresAt,
+    chainValid: result.chainValid,
     changes: result.changes.map((c) => ({ field: c.label, severity: c.severity, reason: c.reason })),
   };
 }
@@ -35,6 +39,9 @@ export async function listVoidApprovals(payload) {
       verdict: entry.verdict,
       amountAtRisk: entry.amountAtRisk,
       approvedByName: entry.receipt ? entry.receipt.approvedByName : null,
+      quorum: entry.quorum,
+      expiresAt: entry.expiresAt,
+      chainValid: entry.chainValid,
       riskScore: entry.riskScore,
       explanation: entry.explanation,
     })),

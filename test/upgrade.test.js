@@ -100,8 +100,11 @@ test('segregation: material editor cannot re-approve own change when another app
   setLastEditor({ accountId: 'user-2', displayName: 'Editor Two' });
   assert.equal((await service.checkApproval('FIN-1', 'user-2')).segregation.blocked, true);
   await assert.rejects(() => service.approve('FIN-1', 'user-2'), /Segregation of duties/);
-  // A different approver can re-seal.
-  const resealed = await service.approve('FIN-1', 'user-1');
+  // A different approver can re-seal; 15,000 needs two approvers, so the
+  // re-seal collects until another distinct approver joins.
+  const resealing = await service.approve('FIN-1', 'user-1');
+  assert.equal(resealing.verdict, 'COLLECTING');
+  const resealed = await service.approve('FIN-1', 'user-3');
   assert.equal(resealed.verdict, 'VALID');
 });
 
@@ -111,7 +114,9 @@ test('segregation: solo approver can still re-seal own change (judge demo loop)'
   issues['FIN-1'].fields.customfield_10001 = 15000;
   setLastEditor({ accountId: 'user-1', displayName: 'Approver One' });
   assert.equal((await service.checkApproval('FIN-1', 'user-1')).segregation.blocked, false);
-  assert.equal((await service.approve('FIN-1', 'user-1')).verdict, 'VALID');
+  // The solo approver may re-seal, but 15,000 needs two distinct
+  // approvers, so the new receipt collects until someone else joins.
+  assert.equal((await service.approve('FIN-1', 'user-1')).verdict, 'COLLECTING');
 });
 
 test('segregation: unknown editor never blocks on a guess', async () => {
@@ -119,7 +124,7 @@ test('segregation: unknown editor never blocks on a guess', async () => {
   await service.approve('FIN-1', 'user-1');
   issues['FIN-1'].fields.customfield_10001 = 15000;
   assert.equal((await service.checkApproval('FIN-1', 'user-2')).segregation.lastEditor, null);
-  assert.equal((await service.approve('FIN-1', 'user-2')).verdict, 'VALID');
+  assert.equal((await service.approve('FIN-1', 'user-2')).verdict, 'COLLECTING');
 });
 
 test('segregation fallback: editor recorded by trigger is used without changelog', async () => {
@@ -141,10 +146,11 @@ test('thresholds: defaults unchanged, validation rejects out-of-range values', (
     amountAbsolute: 1000,
     dueDateDays: 7,
     textSimilarity: 0.85,
+    expiryDays: 90,
   });
   assert.deepEqual(
     validateThresholds({ amountPercent: 10, amountAbsolute: 500, dueDateDays: 14.6 }),
-    { amountPercent: 10, amountAbsolute: 500, dueDateDays: 15 },
+    { amountPercent: 10, amountAbsolute: 500, dueDateDays: 15, expiryDays: 90 },
   );
   assert.throws(
     () => validateThresholds({ amountPercent: 0, amountAbsolute: 500, dueDateDays: 7 }),
@@ -163,6 +169,7 @@ test('thresholds: defaults unchanged, validation rejects out-of-range values', (
 test('settings: admin thresholds change verdicts, non-admin is refused', async () => {
   const { issues, service } = fakeWorld();
   await service.approve('FIN-1', 'user-1');
+  await service.approve('FIN-1', 'user-2'); // complete the two-approver quorum
   issues['FIN-1'].fields.customfield_10001 = 13500; // +8%, +1000: VOID by default
   assert.equal((await service.checkApproval('FIN-1')).verdict, 'VOID');
   const saved = await service.updateSettings(
@@ -183,6 +190,7 @@ test('settings: admin thresholds change verdicts, non-admin is refused', async (
 test('ledger keyed by issue ID: audit trail follows a project move', async () => {
   const { issues, ledgers, service } = fakeWorld();
   await service.approve('FIN-1', 'user-1');
+  await service.approve('FIN-1', 'user-2'); // complete the two-approver quorum
   assert.ok(ledgers.has('id:10001'));
   assert.ok(!ledgers.has('FIN-1'));
   // Issue moves to another project: same ID, new key.
@@ -212,6 +220,12 @@ test('legacy issue-key ledger migrates to issue-ID key on first touch', async ()
       labels: ['finance'],
     },
   });
+  // Simulate a receipt sealed before quorum, expiry, and chaining.
+  delete receipt.approvers;
+  delete receipt.requiredApprovals;
+  delete receipt.expiresAt;
+  delete receipt.chainHash;
+  delete receipt.prevChainHash;
   ledgers.set('FIN-1', { issueKey: 'FIN-1', receipts: [receipt], events: [] });
   const checked = await service.checkApproval('FIN-1');
   assert.equal(checked.verdict, 'VALID');

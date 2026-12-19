@@ -15,6 +15,8 @@ const VERDICT_LOZENGE = {
   VALID: 'success',
   DRIFTED: 'moved',
   VOID: 'removed',
+  COLLECTING: 'inprogress',
+  EXPIRED: 'removed',
   NONE: 'default',
 };
 
@@ -22,8 +24,16 @@ const VERDICT_LABEL = {
   VALID: 'Still true',
   DRIFTED: 'Drifted',
   VOID: 'Void',
+  COLLECTING: 'Collecting approvals',
+  EXPIRED: 'Expired',
   NONE: 'Not sealed',
 };
+
+function chainText(chainValid) {
+  if (chainValid === true) return 'Receipt chain verified.';
+  if (chainValid === false) return 'Receipt chain broken: a sealed receipt was edited, removed, or reordered.';
+  return 'Receipt chain not recorded for older receipts.';
+}
 
 function App() {
   const context = useProductContext();
@@ -80,8 +90,10 @@ function App() {
 
       {result.verdict === 'NONE' ? (
         <Text>
-          Seal this approval to record the exact facts being approved. If a material fact changes
-          later, StillTrue voids the approval instead of letting it look valid.
+          Seal this approval to record the exact facts being approved. Amounts of 10,000 or more
+          need two distinct approvers, and 100,000 or more need three. If a material fact changes
+          later, StillTrue voids the approval instead of letting it look valid, and every seal
+          expires after the configured period.
         </Text>
       ) : (
         <Stack space="space.050">
@@ -91,6 +103,21 @@ function App() {
             {result.history.length > 1 ? ` · ${result.history.length} receipts on record` : ''}
           </Text>
           <Text>{result.explanation}</Text>
+          {result.quorum ? (
+            <Text>
+              {result.quorum.approved} of {result.quorum.required} approval
+              {result.quorum.required === 1 ? '' : 's'}
+              {result.quorum.approvers.length
+                ? `: ${result.quorum.approvers.map((a) => a.name || a.accountId).join(', ')}`
+                : ''}
+            </Text>
+          ) : null}
+          <Text>
+            {result.expiresAt
+              ? `${result.verdict === 'EXPIRED' ? 'Expired' : 'Expires'} ${new Date(result.expiresAt).toLocaleDateString()}. `
+              : ''}
+            {chainText(result.chainValid)}
+          </Text>
           {result.receipt.facts &&
           (result.receipt.facts.amount !== null ||
             result.receipt.facts.vendor ||
@@ -128,13 +155,13 @@ function App() {
         >
           {result.verdict === 'NONE'
             ? 'Seal approval'
-            : result.verdict === 'VALID'
-              ? 'Re-seal as me'
+            : result.verdict === 'COLLECTING' || result.verdict === 'VALID'
+              ? 'Add my approval'
               : 'Re-approve current facts'}
         </Button>
-        {result.verdict === 'VOID' || result.verdict === 'DRIFTED' ? (
+        {['VOID', 'DRIFTED', 'EXPIRED', 'COLLECTING'].includes(result.verdict) ? (
           <Button isDisabled={busy} onClick={() => act('requestReapproval')}>
-            Request re-approval
+            {result.verdict === 'COLLECTING' ? 'Request another approver' : 'Request re-approval'}
           </Button>
         ) : null}
       </Inline>

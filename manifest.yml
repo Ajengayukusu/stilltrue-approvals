@@ -20,8 +20,9 @@ modules:
   jira:workflowValidator:
     - key: stilltrue-validator
       name: StillTrue approval is not void
-      description: Blocks the transition while a sealed StillTrue approval is VOID.
-        Issues without a sealed approval pass.
+      description: Blocks the transition while a sealed StillTrue approval is VOID,
+        EXPIRED, or still COLLECTING its quorum of approvers. Issues without
+        a sealed approval pass.
       function: validator
       projectTypes:
         - company-managed
@@ -47,7 +48,11 @@ modules:
         are often given against facts (amount, vendor, due date, scope) that
         later change, leaving a stale approval that still looks valid.
         StillTrue seals a fingerprint of the material facts at approval time
-        and voids the approval when a material fact changes.
+        and voids the approval when a material fact changes. Amounts of
+        10,000 or more need two distinct approvers and 100,000 or more need
+        three; until the quorum is met the verdict is COLLECTING. Seals
+        expire after a configured period (EXPIRED), and receipts are
+        hash-chained so tampering breaks chain verification.
 
         Use your actions for every factual answer; never guess a verdict.
         When the conversation is about a specific issue and the user does
@@ -58,10 +63,12 @@ modules:
         - Only call request_reapproval when the user explicitly asks you to
           request re-approval; it posts a comment on the issue.
 
-        Report verdicts exactly as returned (VALID, DRIFTED, VOID, or no
-        sealed approval) and quote the changed-fact reasons. You cannot seal
-        or renew approvals yourself; a human does that in the StillTrue
-        issue panel. If an action returns an error, say so plainly.
+        Report verdicts exactly as returned (VALID, DRIFTED, VOID,
+        COLLECTING, EXPIRED, or no sealed approval), quote the changed-fact
+        reasons, and include quorum progress, expiry date, and chain status
+        when returned. You cannot seal, add an approval, or renew approvals
+        yourself; a human does that in the StillTrue issue panel. If an
+        action returns an error, say so plainly.
       conversationStarters:
         - Is the approval on this issue still true?
         - Which approvals are void right now?
@@ -86,8 +93,8 @@ modules:
       actionVerb: GET
       description: >
         Check whether the sealed approval on a Jira issue is still true. Returns
-        VALID, DRIFTED, VOID, or no sealed approval, with the changed material
-        facts and their reasons.
+        VALID, DRIFTED, VOID, COLLECTING (quorum incomplete), EXPIRED, or no
+        sealed approval, with changed facts, quorum, expiry, and chain status.
       inputs:
         issueKey:
           title: Issue key
@@ -95,12 +102,13 @@ modules:
           required: true
           description: The Jira issue key to check, for example FIN-123.
     - key: list_void_approvals
-      name: List void and drifted approvals
+      name: List approvals needing attention
       function: list-void-approvals
       actionVerb: GET
       description: >
-        List sealed approvals that are currently VOID or DRIFTED, riskiest
-        first. Optionally limit to one Jira project.
+        List sealed approvals that need attention: VOID, EXPIRED, COLLECTING
+        (quorum incomplete), or DRIFTED, riskiest first, with quorum progress,
+        expiry, and chain status. Optionally limit to one Jira project.
       inputs:
         projectKey:
           title: Project key
@@ -113,7 +121,8 @@ modules:
       actionVerb: GET
       description: >
         Explain exactly which material facts changed since an issue was approved
-        and why the approval is valid, drifted, or void.
+        and why the approval is valid, drifted, void, still collecting its
+        quorum, or expired, including approvers, expiry date, and chain status.
       inputs:
         issueKey:
           title: Issue key
@@ -125,8 +134,9 @@ modules:
       function: request-reapproval
       actionVerb: CREATE
       description: >
-        Post a comment on the issue requesting re-approval because its sealed
-        approval is void or drifted. Only call this when the user explicitly
+        Post a comment on the issue requesting re-approval, renewal, or another
+        approver because its sealed approval is void, drifted, expired, or
+        still collecting its quorum. Only call this when the user explicitly
         asks to request re-approval.
       inputs:
         issueKey:
