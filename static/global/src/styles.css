@@ -154,14 +154,16 @@ button.primary:hover:not(:disabled) { background: #0a5548; }
 .empty .seal-mark { margin: 0 auto 16px; opacity: 0.55; }
 .empty h2 { font-family: Georgia, serif; font-weight: 600; margin: 0 0 6px; }
 .empty p { color: var(--ink-soft); max-width: 520px; margin: 0 auto 18px; }
-.seed-form { display: flex; gap: 8px; justify-content: center; }
-.seed-form input {
+.masthead .actions { flex-wrap: wrap; justify-content: flex-end; }
+.masthead .project-key {
   font: inherit;
   padding: 7px 10px;
   border: 1px solid var(--rule);
   border-radius: 3px;
-  width: 150px;
+  width: 120px;
   text-transform: uppercase;
+  background: var(--sheet);
+  color: var(--ink);
 }
 .notice.error { color: var(--stamp); }
 .footnote { margin-top: 16px; color: var(--ink-soft); font-size: 12.5px; }

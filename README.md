@@ -139,7 +139,7 @@ Rovo.
 
 1. Install the app in Jira and open **StillTrue Approvals** from the
    Apps menu.
-2. Click **Create demo issues** (pick a project key you can create
+2. Click **Load demo approvals** (pick a project key you can create
    issues in, or leave it blank). Three clearly labelled demo issues
    are created; the first is already sealed. Clicking again reuses
    them instead of duplicating.

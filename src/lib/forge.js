@@ -144,7 +144,7 @@ export function jiraAsUser() {
           body: JSON.stringify({
             jql: `project = ${projectKey} AND labels = stilltrue-demo ORDER BY created ASC`,
             fields: ['summary', 'labels'],
-            maxResults: 10,
+            maxResults: 50,
           }),
         }),
         'demo issue search',

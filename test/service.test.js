@@ -93,7 +93,7 @@ function fakeWorld() {
     },
   };
   const service = createService({ jira, store, now: () => '2026-12-12T10:00:00.000Z' });
-  return { issues, comments, ledgers, service };
+  return { issues, comments, ledgers, service, jira };
 }
 
 test('discoverFieldMap matches amount/vendor custom fields by name and type', () => {
@@ -244,4 +244,35 @@ test('queue orders by amount at risk from the summary when no amount field exist
   assert.equal(queue.length, 2);
   assert.equal(queue[0].issueKey, seeded.issues[1]);
   assert.equal(queue[0].amountAtRisk, 48000);
+});
+
+
+test('seedDemo reuses an existing 48,000 demo issue and creates only the missing ones', async () => {
+  const { issues, service } = fakeWorld();
+  issues['FIN-7'] = {
+    id: '10007',
+    key: 'FIN-7',
+    fields: {
+      summary: '[StillTrue demo] Renew vendor contract — 48,000 annual',
+      labels: ['stilltrue-demo', 'legal'],
+      status: { name: 'To Do' },
+    },
+  };
+  const seeded = await service.seedDemo(null, 'user-1');
+  assert.equal(seeded.issues[1], 'FIN-7');
+  assert.deepEqual(seeded.reused, ['FIN-7']);
+  assert.equal(seeded.created.length, 2);
+  assert.match(issues[seeded.issues[0]].fields.summary, /8,500/);
+  assert.equal(seeded.verdict, 'VALID');
+  const again = await service.seedDemo(null, 'user-1');
+  assert.equal(again.created.length, 0);
+  assert.equal(again.reused.length, 3);
+  assert.deepEqual(again.issues, seeded.issues);
+});
+
+test('seedDemo refuses to create blindly when existing demo issues cannot be checked', async () => {
+  const { issues, jira, service } = fakeWorld();
+  jira.searchDemoIssues = async () => { throw new Error('search unavailable'); };
+  await assert.rejects(() => service.seedDemo(null, 'user-1'), /none were created/);
+  assert.deepEqual(Object.keys(issues), ['FIN-1']);
 });

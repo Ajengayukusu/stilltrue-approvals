@@ -199,6 +199,16 @@ function App() {
           <p>Approvals that stay true after the facts change — or void themselves.</p>
         </div>
         <div className="actions">
+          <input
+            className="project-key"
+            value={projectKey}
+            onChange={(e) => setProjectKey(e.target.value)}
+            placeholder="Project key"
+            aria-label="Project key for demo approvals"
+          />
+          <button className="primary" onClick={seed} disabled={seeding}>
+            {seeding ? 'Loading…' : 'Load demo approvals'}
+          </button>
           <button onClick={load} disabled={state.loading}>
             Refresh register
           </button>
@@ -242,6 +252,14 @@ function App() {
             ))}
             . {seeded.sealedIssue} is sealed and {seeded.verdict.toLowerCase()}.
           </p>
+          <p>
+            {seeded.created.length
+              ? `Created ${seeded.created.length} new demo issue${seeded.created.length === 1 ? '' : 's'}`
+              : 'No new demo issues were needed'}
+            {seeded.reused.length
+              ? `, reused ${seeded.reused.length} already there. Nothing was duplicated.`
+              : '.'}
+          </p>
           <p>{seeded.nextStep}</p>
         </div>
       ) : null}
@@ -252,18 +270,7 @@ function App() {
         <div className="notice error">
           <p>{state.error}</p>
           <button onClick={load}>Try again</button>
-          <p>Or start with three labelled demo issues:</p>
-          <div className="seed-form">
-            <input
-              value={projectKey}
-              onChange={(e) => setProjectKey(e.target.value)}
-              placeholder="Project key"
-              aria-label="Project key for demo issues"
-            />
-            <button className="primary" onClick={seed} disabled={seeding}>
-              {seeding ? 'Creating…' : 'Create demo issues'}
-            </button>
-          </div>
+          <p>Or use Load demo approvals above to create the labelled demo issues.</p>
         </div>
       ) : state.queue.length === 0 ? (
         <section className="empty">
@@ -272,20 +279,9 @@ function App() {
           <p>
             Seal an approval from the StillTrue panel on any issue. If a material fact changes
             afterwards, it appears here as VOID; approvals still collecting their quorum and
-            expired seals appear here too. New here? Create three labelled demo issues and try it
+            expired seals appear here too. New here? Use Load demo approvals above and try it
             in two minutes.
           </p>
-          <div className="seed-form">
-            <input
-              value={projectKey}
-              onChange={(e) => setProjectKey(e.target.value)}
-              placeholder="Project key"
-              aria-label="Project key for demo issues"
-            />
-            <button className="primary" onClick={seed} disabled={seeding}>
-              {seeding ? 'Creating…' : 'Create demo issues'}
-            </button>
-          </div>
         </section>
       ) : (
         <section className="rows">

@@ -581,14 +581,21 @@ export function createService({ jira, store, now = () => new Date().toISOString(
     ];
     // Idempotent: a second click reuses the labelled demo issues instead
     // of littering the project with duplicates.
+    // Fail closed: if existing demo issues cannot be checked, creating
+    // blindly could duplicate them, so stop with a readable reason.
     let existing = [];
     try {
       existing =
         typeof jira.searchDemoIssues === 'function' ? await jira.searchDemoIssues(project) : [];
     } catch {
-      existing = [];
+      throw new Error(
+        `Could not check project ${project} for existing demo issues, so none were created. Try again, or pick another project key.`,
+      );
     }
-    const bySummary = new Map(existing.map((issue) => [issue.summary, issue.key]));
+    const bySummary = new Map();
+    for (const issue of existing) {
+      if (issue.summary && !bySummary.has(issue.summary)) bySummary.set(issue.summary, issue.key);
+    }
     const created = [];
     const reused = [];
     const keys = [];
